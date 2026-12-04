@@ -101,6 +101,8 @@ let globalRequestWindow = { started: 0, count: 0 };
 const authenticationPaths = new Set([
   "/api/komari-passkey/authentication/options",
   "/api/komari-passkey/authentication/verify",
+  "/api/public/komari-passkey/authentication/options",
+  "/api/public/komari-passkey/authentication/verify",
   "/api/komari-passkey/registration/options",
   "/api/komari-passkey/registration/verify",
 ]);
@@ -475,7 +477,10 @@ function writePasskeyStore(store: PasskeyStore) {
     credentialCount: store.credentials.length,
     challengeCount: store.challenges.length,
   });
-  fs.writeFileSync(passkeyStoreTemporaryPath, JSON.stringify(store), "utf8");
+  fs.writeFileSync(passkeyStoreTemporaryPath, JSON.stringify(store), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
   fs.renameSync(passkeyStoreTemporaryPath, passkeyStorePath);
 }
 
@@ -760,29 +765,27 @@ function route(
 }
 
 function registerRoutes() {
-  server.route(
-    "GET",
-    "/api/komari-passkey/status",
-    route(async (req) => {
-      debugLog("route:status");
-      const config = await securityConfig(req, true);
-      if (!isConfigured(config)) {
-        return {
-          configured: false,
-          enabled: false,
-          service_available: verifierAvailable,
-        };
-      }
-      const user = await onlyUser();
-      const credentials = await credentialsFor(user.uuid);
+  const statusHandler = route(async (req) => {
+    debugLog("route:status");
+    const config = await securityConfig(req, true);
+    if (!isConfigured(config)) {
       return {
-        configured: true,
-        enabled: credentials.length > 0 && verifierAvailable,
+        configured: false,
+        enabled: false,
         service_available: verifierAvailable,
-        credential_count: credentials.length,
       };
-    }),
-  );
+    }
+    const user = await onlyUser();
+    const credentials = await credentialsFor(user.uuid);
+    return {
+      configured: true,
+      enabled: credentials.length > 0 && verifierAvailable,
+      service_available: verifierAvailable,
+      credential_count: credentials.length,
+    };
+  });
+  server.route("GET", "/api/komari-passkey/status", statusHandler);
+  server.route("GET", "/api/public/komari-passkey/status", statusHandler);
 
   server.route(
     "GET",
@@ -928,117 +931,129 @@ function registerRoutes() {
     }),
   );
 
+  const authenticationOptionsHandler = route(async (req) => {
+    debugLog("route:authentication-options");
+    const config = await configuredSecurityConfig(req);
+    const user = await onlyUser();
+    const existing = await credentialsFor(user.uuid);
+    if (existing.length === 0) {
+      throw routeFailure(404, "passkey_unavailable");
+    }
+    const verifierResult = await callVerifier("/authentication/options", {
+      config: serviceConfiguration(config),
+      credentials: existing.map((credential) => ({
+        id: credential.id,
+        transports: credential.transports,
+      })),
+    });
+    const challengeID = stringValue(verifierResult.challengeId);
+    const options = objectValue(verifierResult.options);
+    debugLog("authentication-options:generated", {
+      challengeIDLength: challengeID.length,
+      challengeLength: stringValue(options.challenge).length,
+      optionKeys: Object.keys(options),
+      allowCredentialCount: Array.isArray(options.allowCredentials)
+        ? options.allowCredentials.length
+        : 0,
+    });
+    await saveChallenge(
+      "authentication",
+      challengeID,
+      stringValue(options.challenge),
+      user.uuid,
+      config,
+    );
+    return {
+      challenge_id: challengeID,
+      options,
+    };
+  });
   server.route(
     "POST",
     "/api/komari-passkey/authentication/options",
-    route(async (req) => {
-      debugLog("route:authentication-options");
-      const config = await configuredSecurityConfig(req);
-      const user = await onlyUser();
-      const existing = await credentialsFor(user.uuid);
-      if (existing.length === 0) {
-        throw routeFailure(404, "passkey_unavailable");
-      }
-      const verifierResult = await callVerifier("/authentication/options", {
-        config: serviceConfiguration(config),
-        credentials: existing.map((credential) => ({
-          id: credential.id,
-          transports: credential.transports,
-        })),
-      });
-      const challengeID = stringValue(verifierResult.challengeId);
-      const options = objectValue(verifierResult.options);
-      debugLog("authentication-options:generated", {
-        challengeIDLength: challengeID.length,
-        challengeLength: stringValue(options.challenge).length,
-        optionKeys: Object.keys(options),
-        allowCredentialCount: Array.isArray(options.allowCredentials)
-          ? options.allowCredentials.length
-          : 0,
-      });
-      await saveChallenge(
-        "authentication",
-        challengeID,
-        stringValue(options.challenge),
-        user.uuid,
-        config,
-      );
-      return {
-        challenge_id: challengeID,
-        options,
-      };
-    }),
+    authenticationOptionsHandler,
+  );
+  server.route(
+    "POST",
+    "/api/public/komari-passkey/authentication/options",
+    authenticationOptionsHandler,
   );
 
+  const authenticationVerifyHandler = route(async (req, res) => {
+    debugLog("route:authentication-verify");
+    const config = await configuredSecurityConfig(req);
+    const body = jsonBody(req);
+    const response = objectValue(body.response);
+    const challenge = await takeChallenge(
+      stringValue(body.challenge_id),
+      "authentication",
+    );
+    const credential = await credentialByID(
+      challenge.userUUID,
+      stringValue(response.id),
+    );
+    if (!credential) {
+      throw routeFailure(400, "verification_failed");
+    }
+    debugLog("authentication-verify:credential", {
+      responseIDLength: stringValue(response.id).length,
+      publicKeyLength: credential.publicKey.length,
+      counter: credential.counter,
+    });
+    const verifierResult = await callVerifier("/authentication/verify", {
+      config: serviceConfiguration(config),
+      expectedChallenge: challenge.challenge,
+      response,
+      credential: {
+        id: credential.id,
+        publicKey: credential.publicKey,
+        counter: credential.counter,
+        transports: credential.transports,
+      },
+    });
+    debugLog("authentication-verify:result", {
+      verified: verifierResult.verified,
+      code: verifierResult.code,
+      newCounter: verifierResult.newCounter,
+      sessionTokenLength: stringValue(verifierResult.sessionToken).length,
+    });
+    if (verifierResult.verified !== true) {
+      throw routeFailure(400, stringValue(verifierResult.code) || "verification_failed");
+    }
+    const usedAt = nowISOString();
+    const store = readPasskeyStore();
+    store.credentials = store.credentials.map((stored) => {
+      if (
+        stored.userUUID !== challenge.userUUID ||
+        stored.id !== credential.id
+      ) {
+        return stored;
+      }
+      return {
+        ...stored,
+        counter: numberValue(verifierResult.newCounter, credential.counter),
+        deviceType: stringValue(verifierResult.credentialDeviceType),
+        backedUp: verifierResult.credentialBackedUp === true,
+        lastUsedAt: usedAt,
+      };
+    });
+    writePasskeyStore(store);
+    const sessionToken = stringValue(verifierResult.sessionToken);
+    await createNativeSession(challenge.userUUID, sessionToken, req, config);
+    notifyPasskeyLogin(req);
+    res.setHeader("Set-Cookie", sessionCookie(sessionToken, config));
+    debugLog("authentication-verify:logged-in");
+    return { logged_in: true };
+  });
   server.route(
     "POST",
     "/api/komari-passkey/authentication/verify",
-    route(async (req, res) => {
-      debugLog("route:authentication-verify");
-      const config = await configuredSecurityConfig(req);
-      const body = jsonBody(req);
-      const response = objectValue(body.response);
-      const challenge = await takeChallenge(
-        stringValue(body.challenge_id),
-        "authentication",
-      );
-      const credential = await credentialByID(
-        challenge.userUUID,
-        stringValue(response.id),
-      );
-      if (!credential) {
-        throw routeFailure(400, "verification_failed");
-      }
-      debugLog("authentication-verify:credential", {
-        responseIDLength: stringValue(response.id).length,
-        publicKeyLength: credential.publicKey.length,
-        counter: credential.counter,
-      });
-      const verifierResult = await callVerifier("/authentication/verify", {
-        config: serviceConfiguration(config),
-        expectedChallenge: challenge.challenge,
-        response,
-        credential: {
-          id: credential.id,
-          publicKey: credential.publicKey,
-          counter: credential.counter,
-          transports: credential.transports,
-        },
-      });
-      debugLog("authentication-verify:result", {
-        verified: verifierResult.verified,
-        code: verifierResult.code,
-        newCounter: verifierResult.newCounter,
-        sessionTokenLength: stringValue(verifierResult.sessionToken).length,
-      });
-      if (verifierResult.verified !== true) {
-        throw routeFailure(400, stringValue(verifierResult.code) || "verification_failed");
-      }
-      const usedAt = nowISOString();
-      const store = readPasskeyStore();
-      store.credentials = store.credentials.map((stored) => {
-        if (
-          stored.userUUID !== challenge.userUUID ||
-          stored.id !== credential.id
-        ) {
-          return stored;
-        }
-        return {
-          ...stored,
-          counter: numberValue(verifierResult.newCounter, credential.counter),
-          deviceType: stringValue(verifierResult.credentialDeviceType),
-          backedUp: verifierResult.credentialBackedUp === true,
-          lastUsedAt: usedAt,
-        };
-      });
-      writePasskeyStore(store);
-      const sessionToken = stringValue(verifierResult.sessionToken);
-      await createNativeSession(challenge.userUUID, sessionToken, req, config);
-      notifyPasskeyLogin(req);
-      res.setHeader("Set-Cookie", sessionCookie(sessionToken, config));
-      debugLog("authentication-verify:logged-in");
-      return { logged_in: true };
-    }),
+    authenticationVerifyHandler,
+  );
+  server.route(
+    "POST",
+    "/api/public/komari-passkey/authentication/verify",
+    authenticationVerifyHandler,
   );
 }
 
