@@ -1,3 +1,5 @@
+const fs=require('node:fs');
+const path=require('node:path');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto');
@@ -7,8 +9,8 @@ const keys=crypto.generateKeyPairSync('ec',{namedCurve:'prime256v1'});
 const jwk=keys.publicKey.export({format:'jwk'});
 const cose=Buffer.concat([Buffer.from('a5010203262001215820','hex'),Buffer.from(jwk.x,'base64url'),Buffer.from('225820','hex'),Buffer.from(jwk.y,'base64url')]);
 const credential={id:b64(crypto.randomBytes(24)),userUUID:'test-user',name:'Existing credential',publicKey:b64(cose),counter:0,transports:['internal'],deviceType:'singleDevice',backedUp:false,createdAt:new Date().toISOString(),lastUsedAt:null};
-async function setup(challenges=[]){
- const h=host({directory:process.env.PLUGIN_TEST_DIRECTORY,config:{rp_id:'example.test',origins:'https://example.test'}});await h.load();
+async function setup(challenges=[],configOverrides={}){
+ const h=host({directory:process.env.PLUGIN_TEST_DIRECTORY,config:{rp_id:'example.test',origins:'https://example.test',...configOverrides}});await h.load();
  h.setFile('passkeys.json',{version:1,credentials:[credential],challenges});return h;
 }
 function assertion(challenge,overrides={}){
@@ -57,6 +59,22 @@ test('existing ES256 credential logs in with native secure session; replay denie
  assert.equal(h.calls.filter(x=>x.method==='admin:dbExec').length,1);
  assert.equal(h.getFile('passkeys.json').credentials[0].counter,1);
  assert.equal((await h.request('POST','/api/komari-passkey/authentication/verify',body)).status,400);
+});
+test('defaults session TTL to 30 days and honors explicit session_ttl_seconds override',async()=>{
+ const manifest=JSON.parse(fs.readFileSync(path.join(__dirname,'..','komari-plugin.json'),'utf8'));
+ const ttlItem=manifest.configuration.data.find(item=>item.key==='session_ttl_seconds');
+ assert.equal(ttlItem.default,2592000);
+ for(const [configOverrides,expectedTTL] of [[{},2592000],[{session_ttl_seconds:86400},86400]]){
+  const h=await setup([],configOverrides);
+  const begin=await h.request('POST','/api/komari-passkey/authentication/options');
+  const login=await h.request('POST','/api/komari-passkey/authentication/verify',{challenge_id:begin.data.challenge_id,response:assertion(begin.data.options.challenge)});
+  assert.equal(login.status,200);
+  assert.match(login.headers['Set-Cookie'],new RegExp(`Max-Age=${expectedTTL}(?:;|$)`));
+  const execCalls=h.calls.filter(x=>x.method==='admin:dbExec');
+  assert.equal(execCalls.length,1);
+  const args=execCalls[0].args.args;
+  assert.equal(Date.parse(args[8])-Date.parse(args[9]),expectedTTL*1000);
+ }
 });
 test('rejects wrong signature, origin, RP ID, UV, counter and expired challenges',async()=>{
  for(const overrides of[{badSignature:true},{origin:'https://attacker.test'},{rpID:'attacker.test'},{flags:1},{counter:0},{flags:29}]){
