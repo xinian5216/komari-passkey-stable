@@ -246,7 +246,7 @@ async function securityConfig(
     allowSyncedCredentials: booleanValue(data.allow_synced_credentials, false),
     challengeTTLSeconds: numberValue(data.challenge_ttl_seconds, 120),
     timeoutMS: numberValue(data.webauthn_timeout_ms, 60000),
-    sessionTTLSeconds: numberValue(data.session_ttl_seconds, 43200),
+    sessionTTLSeconds: numberValue(data.session_ttl_seconds, 2592000),
     cookieSecure: booleanValue(data.cookie_secure, true),
     cookieSameSite: stringValue(data.cookie_same_site) || "strict",
     maxCredentials: numberValue(data.max_credentials, 5),

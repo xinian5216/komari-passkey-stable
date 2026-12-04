@@ -1,5 +1,10 @@
 # Changes
 
+## 0.1.16-stable.1
+
+- Increase default `session_ttl_seconds` from 43200 (12 hours) to 2592000 (30 days) to match Komari's native session lifetime.
+- Patch the build-only cross-spawn dependency to 7.1.2.
+
 ## 0.1.15-stable.1
 
 - Validate stored credentials and challenges without rewriting invalid or unknown-version data.
