@@ -7,6 +7,10 @@ async function __runMaintainedPluginChecks(){
  fs.writeFileSync(store,JSON.stringify({version:1,credentials:[credential],challenges:[{id:'local-signed-fixture',purpose:'authentication',challenge:fixture.challenge,userUUID:'test-user',expiresAt:new Date(Date.now()+120000).toISOString()}]}));
  const denied=await __request('POST','/api/komari-passkey/credentials/delete',{},false);
  __assert(denied.status===401,'Anonymous credential deletion accepted');
+ const pubStatus=await __request('GET','/api/public/komari-passkey/status',undefined,false);
+ __assert(pubStatus.status===200&&pubStatus.data.enabled===true,'Public status endpoint failed in Goja: '+JSON.stringify(pubStatus));
+ const pubOpts=await __request('POST','/api/public/komari-passkey/authentication/options',{},false);
+ __assert(pubOpts.status===200&&pubOpts.data.challenge_id,'Public authentication options failed in Goja: '+JSON.stringify(pubOpts));
  const login=await __request('POST','/api/komari-passkey/authentication/verify',{challenge_id:'local-signed-fixture',response:fixture.response},false);
  __assert(login.status===200&&login.data.logged_in===true&&__sessions===1,'Existing signed credential failed to create native session: '+JSON.stringify(login));
  __assert(login.headers['Set-Cookie'].includes('HttpOnly')&&login.headers['Set-Cookie'].includes('Secure'),'Session cookie protection missing');

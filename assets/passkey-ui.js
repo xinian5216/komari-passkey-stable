@@ -2,6 +2,7 @@
   "use strict";
 
   var apiRoot = "/api/komari-passkey";
+  var publicApiRoot = "/api/public/komari-passkey";
   var state = {
     status: null,
     statusRequest: null,
@@ -80,13 +81,14 @@
     return Boolean(window.PublicKeyCredential && navigator.credentials);
   }
 
-  function api(path, options) {
+  function api(path, options, root) {
+    var base = root || apiRoot;
     var request = Object.assign({ credentials: "same-origin" }, options || {});
     if (request.body) {
       request.headers = Object.assign({ "Content-Type": "application/json" }, request.headers || {});
     }
     var separator = path.indexOf("?") === -1 ? "?" : "&";
-    return fetch(apiRoot + path + separator + "origin=" + encodeURIComponent(window.location.origin), request).then(function (response) {
+    return fetch(base + path + separator + "origin=" + encodeURIComponent(window.location.origin), request).then(function (response) {
       return response.json().then(function (body) {
         if (!response.ok || body.ok !== true) {
           var error = new Error(body.code || "request_failed");
@@ -98,6 +100,10 @@
     });
   }
 
+  function publicApi(path, options) {
+    return api(path, options, publicApiRoot);
+  }
+
   function getStatus(force) {
     if (!force && state.status) {
       return Promise.resolve(state.status);
@@ -105,7 +111,7 @@
     if (state.statusRequest) {
       return state.statusRequest;
     }
-    state.statusRequest = api("/status", { method: "GET" }).then(
+    state.statusRequest = publicApi("/status", { method: "GET" }).then(
       function (status) {
         state.status = status;
         state.statusRequest = null;
@@ -265,7 +271,7 @@
   function loginWithPasskey(button, dialog) {
     button.disabled = true;
     button.textContent = t("loading");
-    api("/authentication/options", {
+    publicApi("/authentication/options", {
       method: "POST",
       body: "{}",
     })
@@ -276,7 +282,7 @@
           if (!credential) {
             throw new Error("verification_failed");
           }
-          return api("/authentication/verify", {
+          return publicApi("/authentication/verify", {
             method: "POST",
             body: JSON.stringify({
               challenge_id: begin.challenge_id,

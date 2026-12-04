@@ -12,8 +12,10 @@ class TextDecoder {
   }
 }
 
-if (process.versions.node === "0.0.0-goja") {
+if (typeof globalThis.TextEncoder !== "function") {
   globalThis.TextEncoder = TextEncoder;
+}
+if (typeof globalThis.TextDecoder !== "function") {
   globalThis.TextDecoder = TextDecoder;
 }
 
@@ -153,8 +155,20 @@ function importECDSAPublicKey(format, keyData, algorithm) {
   };
 }
 
-if (process.versions.node === "0.0.0-goja") {
-  globalThis.crypto = {
+const hostCrypto = globalThis.crypto;
+const hasRandomValues = Boolean(
+  hostCrypto && typeof hostCrypto.getRandomValues === "function",
+);
+const hasSubtle = Boolean(
+  hostCrypto &&
+    hostCrypto.subtle &&
+    ["digest", "importKey", "verify"].every(
+      (name) => typeof hostCrypto.subtle[name] === "function",
+    ),
+);
+
+if (!hasRandomValues || !hasSubtle) {
+  const fallbackCrypto = {
     getRandomValues(array) {
       array.set(randomBytes(array.length));
       return array;
@@ -181,6 +195,17 @@ if (process.versions.node === "0.0.0-goja") {
       },
     },
   };
+  // Keep native CryptoKey import/verify together; fallback keys are not native keys.
+  const compatibleCrypto = Object.create(hostCrypto || null);
+  Object.defineProperties(compatibleCrypto, {
+    getRandomValues: {
+      value: hasRandomValues
+        ? hostCrypto.getRandomValues.bind(hostCrypto)
+        : fallbackCrypto.getRandomValues,
+    },
+    subtle: { value: hasSubtle ? hostCrypto.subtle : fallbackCrypto.subtle },
+  });
+  globalThis.crypto = compatibleCrypto;
 }
 
 const {

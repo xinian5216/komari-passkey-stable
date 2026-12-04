@@ -1,5 +1,11 @@
 # Changes
 
+## 0.1.17-stable.1
+
+- Expose public pre-login endpoints under `/api/public/komari-passkey/*` (sharing the rate-limit budget with `/api/komari-passkey/*`) so Passkey login works when Private Site mode is enabled.
+- Write `passkeys.json` atomically with explicit UTF-8 encoding and `0600` file permissions.
+- Cherry-pick capability-based `TextEncoder`/`TextDecoder` and `crypto` detection in `src/webauthn-core.cjs` from upstream `dd32603b` without changing the `>=1.4.3` Komari compatibility target.
+
 ## 0.1.16-stable.1
 
 - Increase default `session_ttl_seconds` from 43200 (12 hours) to 2592000 (30 days) to match Komari's native session lifetime.

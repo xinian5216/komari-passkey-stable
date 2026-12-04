@@ -26,3 +26,18 @@ test('debug output is quiet by default and can be explicitly enabled',async()=>{
   assert.equal(h.logs.some(entry=>entry.level==='log'),enabled);
  }
 });
+test('passkey store temporary writes specify utf8 encoding and 0600 mode',async()=>{
+ const h=await setup();
+ const res=await h.request('POST','/api/public/komari-passkey/authentication/options');
+ assert.equal(res.status,404);
+ const challengeHost=await setup();
+ const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,'goja-fixture.json')));
+ const credential={...fixture.credential,userUUID:'test-user',name:'Existing',deviceType:'singleDevice',backedUp:false,createdAt:new Date().toISOString(),lastUsedAt:null};
+ challengeHost.setFile('passkeys.json',{version:1,credentials:[credential],challenges:[]});
+ const optRes=await challengeHost.request('POST','/api/public/komari-passkey/authentication/options');
+ assert.equal(optRes.status,200);
+ const entry=challengeHost.writeOptions.find(w=>w.file===path.join(challengeHost.storage,'passkeys.json.tmp'));
+ assert.ok(entry,'expected write to passkeys.json.tmp');
+ assert.equal(entry.options&&entry.options.encoding,'utf8');
+ assert.equal(entry.options&&entry.options.mode,0o600);
+});

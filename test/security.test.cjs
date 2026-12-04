@@ -86,3 +86,33 @@ test('rejects wrong signature, origin, RP ID, UV, counter and expired challenges
  const h=await setup();const begin=await h.request('POST','/api/komari-passkey/authentication/options');h.advance(120001);
  assert.equal((await h.request('POST','/api/komari-passkey/authentication/verify',{challenge_id:begin.data.challenge_id,response:assertion(begin.data.options.challenge)})).status,400);
 });
+test('public pre-login routes support private-site login and share the rate-limit budget',async()=>{
+ const h=await setup();
+ const status=await h.request('GET','/api/public/komari-passkey/status');
+ assert.equal(status.status,200);assert.equal(status.data.enabled,true);
+ const begin=await h.request('POST','/api/public/komari-passkey/authentication/options');
+ assert.equal(begin.status,200);
+ const login=await h.request('POST','/api/public/komari-passkey/authentication/verify',{challenge_id:begin.data.challenge_id,response:assertion(begin.data.options.challenge)});
+ assert.equal(login.status,200);assert.equal(login.data.logged_in,true);
+ assert.match(login.headers['Set-Cookie'],/Max-Age=2592000(?:;|$)/);
+ assert.equal(h.calls.filter(x=>x.method==='admin:dbExec').length,1);
+ const limitedHost=await setup();
+ for(let i=0;i<10;i++){
+  assert.equal((await limitedHost.request('POST','/api/komari-passkey/authentication/options')).status,200);
+  assert.equal((await limitedHost.request('POST','/api/public/komari-passkey/authentication/options')).status,200);
+ }
+ assert.equal((await limitedHost.request('POST','/api/public/komari-passkey/authentication/options')).status,429);
+ assert.equal((await limitedHost.request('POST','/api/komari-passkey/authentication/options')).status,429);
+});
+test('frontend UI routes pre-login calls to /api/public/komari-passkey and management calls to /api/komari-passkey',()=>{
+ const ui=fs.readFileSync(path.join(__dirname,'..','assets','passkey-ui.js'),'utf8');
+ assert.match(ui,/var apiRoot = "\/api\/komari-passkey";/);
+ assert.match(ui,/var publicApiRoot = "\/api\/public\/komari-passkey";/);
+ assert.match(ui,/publicApi\("\/status"/);
+ assert.match(ui,/publicApi\("\/authentication\/options"/);
+ assert.match(ui,/publicApi\("\/authentication\/verify"/);
+ assert.match(ui,/api\("\/credentials"/);
+ assert.match(ui,/api\("\/registration\/options"/);
+ assert.match(ui,/api\("\/registration\/verify"/);
+ assert.match(ui,/api\("\/credentials\/delete"/);
+});
